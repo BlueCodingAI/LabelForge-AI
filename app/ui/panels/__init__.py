@@ -1,0 +1,1 @@
+"""Dockable workspace panels."""

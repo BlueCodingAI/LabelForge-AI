@@ -1,0 +1,153 @@
+# ---------------------------------------------------------------------------
+# LabelForge AI
+# ---------------------------------------------------------------------------
+# Rule of thumb: anything a checkout can regenerate is ignored; anything a
+# reader needs (source, docs, the screenshots the README links to) is tracked.
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+
+# Packaging / build output
+build/
+dist/
+sdist/
+wheels/
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+parts/
+*.egg-info/
+*.egg
+MANIFEST
+pip-wheel-metadata/
+share/python-wheels/
+
+# PyInstaller (see "Packaging" in the README)
+*.manifest
+*.spec
+
+# ---------------------------------------------------------------------------
+# Virtual environments
+# ---------------------------------------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+.python-version
+pyvenv.cfg
+
+# ---------------------------------------------------------------------------
+# Testing, coverage and tooling caches
+# ---------------------------------------------------------------------------
+.pytest_cache/
+pytest-cache-files-*/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.tox/
+.nox/
+.hypothesis/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.ruff_cache/
+.pytype/
+.pyre/
+
+# ---------------------------------------------------------------------------
+# Application runtime output
+# ---------------------------------------------------------------------------
+# Rotating logs. The app normally writes to the per-user data directory
+# (%LOCALAPPDATA%\LabelForge\logs on Windows), but a dev run pointed at the
+# working tree would land here.
+logs/
+*.log
+*.log.[0-9]
+
+# Project files are working data: they reference absolute image paths on one
+# machine. They carry no credentials -- API keys are stripped on save -- but
+# they do not belong in the application's own source history.
+# To commit a deliberate sample anyway:  git add -f examples/demo.lfproj
+*.lfproj
+*.vdsproj
+
+# Derived project artefacts, never worth versioning.
+*.lfproj.bak
+*.lfproj.autosave
+*.vdsproj.bak
+*.vdsproj.autosave
+*.tmp
+
+# Thumbnail / perceptual-hash caches written by the statistics service.
+.cache/
+hashes.json
+
+# Export output. Choose a folder outside the repo, but ignore the obvious
+# in-tree names in case someone does not.
+/output/
+/exports/
+/datasets/
+
+# ---------------------------------------------------------------------------
+# Test fixtures
+# ---------------------------------------------------------------------------
+# Generated images and JSON, ~650 KB of binaries that no test depends on:
+# every unit test builds what it needs in a tmp_path. Recreate the on-disk
+# sample dataset with:
+#     python tests/fixtures/generate_sample_dataset.py
+tests/fixtures/sample_dataset/
+
+# ---------------------------------------------------------------------------
+# Secrets
+# ---------------------------------------------------------------------------
+# Nothing in the app reads these, but a stray credential file must never be
+# committed by accident.
+.env
+.env.*
+!.env.example
+secrets.json
+*.pem
+*.key
+
+# ---------------------------------------------------------------------------
+# Editors and IDEs
+# ---------------------------------------------------------------------------
+.vscode/
+!.vscode/extensions.json
+.idea/
+*.iml
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+*~
+.spyderproject
+.ropeproject
+
+# ---------------------------------------------------------------------------
+# Operating system
+# ---------------------------------------------------------------------------
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# ---------------------------------------------------------------------------
+# Kept on purpose
+# ---------------------------------------------------------------------------
+# docs/screenshots/  -- referenced by the README, tracked deliberately.
+# resources/         -- resource_path() root; keep it in the tree.

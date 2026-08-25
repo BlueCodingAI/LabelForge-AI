@@ -1,0 +1,45 @@
+# Normalise line endings so a Windows checkout and a Linux/macOS one do not
+# show whole-file diffs against each other.
+#
+# Text files are stored with LF in the repository and checked out with the
+# platform's native ending; binaries are marked so Git never rewrites them.
+
+* text=auto eol=lf
+
+# --- explicit text -----------------------------------------------------------
+*.py        text diff=python
+*.md        text
+*.txt       text
+*.toml      text
+*.json      text
+*.jsonl     text
+*.cfg       text
+*.ini       text
+*.yml       text
+*.yaml      text
+.gitignore  text
+.gitattributes text
+
+# --- Windows-only scripts keep CRLF ------------------------------------------
+*.bat       text eol=crlf
+*.cmd       text eol=crlf
+*.ps1       text eol=crlf
+
+# --- binary: never touched, never diffed as text -----------------------------
+*.png       binary
+*.jpg       binary
+*.jpeg      binary
+*.webp      binary
+*.bmp       binary
+*.tif       binary
+*.tiff      binary
+*.ico       binary
+*.gguf      binary
+*.ttf       binary
+*.otf       binary
+*.pyd       binary
+*.so        binary
+*.dll       binary
+
+# Screenshots are documentation; keep them out of language statistics.
+docs/screenshots/** linguist-documentation
