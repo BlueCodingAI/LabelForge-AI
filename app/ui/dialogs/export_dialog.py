@@ -21,6 +21,7 @@ Why the dialog is shaped this way:
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import time
@@ -55,6 +56,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app.constants import ExportFormat, Severity
+from app.models.augmentation import AugmentationPipeline
 from app.models.dataset import ImageRecord
 from app.models.project import ExportConfig, Project
 from app.services.dataset_service import DatasetService
@@ -287,6 +289,66 @@ class _MessageList(QWidget):
         self.setVisible(bool(self._messages))
 
 
+class _NoticeStrip(QWidget):
+    """One tinted line of "you should know this before you press Export".
+
+    Separate from :class:`_MessageList` because the things it says are not
+    problems and must not be counted as conflicts; like that widget it hides
+    itself when there is nothing to say, so the options column never grows a
+    permanently blank row.
+    """
+
+    def __init__(
+        self,
+        tokens: DesignTokens,
+        parent: QWidget | None = None,
+        *,
+        icon_name: str = "info",
+        tone: str = "info",
+    ) -> None:
+        super().__init__(parent)
+        self._tokens = tokens
+        self._icon_name = icon_name
+        self._tone = tone
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+
+        self._glyph = QLabel(self)
+        self._glyph.setFixedWidth(18)
+        row.addWidget(self._glyph, 0, Qt.AlignmentFlag.AlignTop)
+
+        self._text = QLabel("", self)
+        self._text.setWordWrap(True)
+        self._text.setProperty("role", "caption")
+        row.addWidget(self._text, 1)
+
+        self._apply_icon()
+        self.setVisible(False)
+
+    def set_message(self, message: str) -> None:
+        self._text.setText(message)
+        self.setToolTip(message)
+        self.setVisible(bool(message))
+
+    def message(self) -> str:
+        return self._text.text()
+
+    def set_tokens(self, tokens: DesignTokens) -> None:
+        self._tokens = tokens
+        self._apply_icon()
+
+    def _apply_icon(self) -> None:
+        colour = {
+            "info": self._tokens.info,
+            "warning": self._tokens.warning,
+            "danger": self._tokens.danger,
+            "success": self._tokens.success,
+        }.get(self._tone, self._tokens.text_secondary)
+        self._glyph.setPixmap(icon(self._icon_name, size=16, color=colour).pixmap(16, 16))
+
+
 class _FormatCard(QFrame):
     """A radio card for one :class:`ExportFormat`.
 
@@ -404,6 +466,11 @@ class ExportDialog(QDialog):
         self._project: Project = service.project
         self._config: ExportConfig = self._project.export_config
         self._loading = True
+        #: False until every widget exists. Qt fires ``toggled`` while the
+        #: cards are still being assembled, and a slot that reaches a
+        #: not-yet-created widget aborts the process in PyQt rather than
+        #: raising something catchable.
+        self._ready = False
         self._running = False
         #: True only across the ``run_async`` call, which emits ``failed``
         #: synchronously when a run is already in flight - the one failure the
@@ -437,6 +504,7 @@ class ExportDialog(QDialog):
         self._elapsed_timer.timeout.connect(self._update_elapsed)
 
         self._build_ui()
+        self._ready = True
         self._load_from_config()
         self._loading = False
 
@@ -524,6 +592,7 @@ class ExportDialog(QDialog):
         column.addWidget(self._build_destination_card(host))
         column.addWidget(self._build_format_card(host))
         column.addWidget(self._build_layout_card(host))
+        column.addWidget(self._build_augmentation_card(host))
         column.addWidget(self._build_records_card(host))
         column.addWidget(self._build_conversation_card(host))
         column.addStretch(1)
@@ -584,13 +653,18 @@ class ExportDialog(QDialog):
         self._copy_group = QButtonGroup(self)
         self._copy_group.setExclusive(True)
 
-        self._copy_radio = QRadioButton("Copy images into the export folder", card)
+        # Named for what the user gets, not for the mechanism. "Copy" vs
+        # "reference" describes the implementation; "images + annotations" vs
+        # "annotations only" describes the output they are choosing between.
+        self._copy_radio = QRadioButton("Images + annotations", card)
         self._copy_radio.setToolTip(
+            "Copies every image into the export folder alongside its annotations.\n"
             "Produces a self-contained dataset; costs disk space equal to the images."
         )
-        self._reference_radio = QRadioButton("Reference the images where they are", card)
+        self._reference_radio = QRadioButton("Annotations only (no image files)", card)
         self._reference_radio.setToolTip(
-            "Writes only annotation files; every record points at the original image path."
+            "Writes only the JSON. Each record points at the original image path,\n"
+            "so nothing is copied and the export is a few kilobytes."
         )
         self._copy_group.addButton(self._copy_radio, 1)
         self._copy_group.addButton(self._reference_radio, 0)
@@ -615,6 +689,52 @@ class ExportDialog(QDialog):
             "Annotations subfolder", self._annotations_subfolder, card
         )
         card.add(self._annotations_row)
+
+        return card
+
+    def _build_augmentation_card(self, parent: QWidget) -> QWidget:
+        """The augmentation switch, a summary of the pipeline, and a way in.
+
+        The pipeline itself is project data and is edited in its own dialog;
+        this card only decides whether the export replays it. It still shows
+        the pipeline's own description, because "generate augmented copies" is
+        an unanswerable question until you can see which operations would run.
+        """
+        card = Card(parent)
+        self._augmentation_card = card
+        card.body().addWidget(SectionHeader("Augmentation", card))
+
+        self._augment_check = self._checkbox(
+            card,
+            "Generate augmented copies",
+            "Replay the augmentation pipeline during the export, writing extra "
+            "variants of every image alongside the originals.",
+            "augment_on_export",
+        )
+        # ``_checkbox`` already writes the flag back; this second connection
+        # carries the consequences (pipeline switch, summary, preview).
+        self._augment_check.toggled.connect(self._on_augment_toggled)
+
+        self._augment_summary = QLabel("", card)
+        self._augment_summary.setWordWrap(True)
+        self._augment_summary.setProperty("role", "caption")
+        card.add(self._augment_summary)
+
+        self._augment_notice = _NoticeStrip(self._tokens, card)
+        card.add(self._augment_notice)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        self._augment_edit_button = QPushButton("Edit augmentation…", card)
+        self._augment_edit_button.setIcon(icon("sliders", size=16))
+        self._augment_edit_button.setToolTip(
+            "Choose which operations run, tune them and preview them on a real image."
+        )
+        self._augment_edit_button.clicked.connect(self._on_edit_augmentation)
+        row.addWidget(self._augment_edit_button)
+        row.addStretch(1)
+        card.add_layout(row)
 
         return card
 
@@ -788,15 +908,20 @@ class ExportDialog(QDialog):
 
         self._row_destination = KeyValueRow("Destination", "—", card, key_width=104)
         self._row_format = KeyValueRow("Format", "—", card, key_width=104)
+        self._row_augmentation = KeyValueRow("Augmentation", "—", card, key_width=104)
         self._row_size = KeyValueRow("Estimated size", "—", card, key_width=104)
         self._row_skipped = KeyValueRow("Skipped", "—", card, key_width=104)
         for row in (
             self._row_destination,
             self._row_format,
+            self._row_augmentation,
             self._row_size,
             self._row_skipped,
         ):
             card.add(row)
+        # Only shown once augmentation actually changes the output; an
+        # "Augmentation: —" row on every export would be noise.
+        self._row_augmentation.setVisible(False)
 
         self._validation_note = QLabel("", card)
         self._validation_note.setWordWrap(True)
@@ -992,6 +1117,7 @@ class ExportDialog(QDialog):
         self._only_reviewed.setChecked(config.only_reviewed)
         self._write_manifest.setChecked(config.write_manifest)
         self._block_on_errors.setChecked(config.block_on_errors)
+        self._augment_check.setChecked(config.augment_on_export)
 
         self._instruction_edit.setPlainText(config.conversation_instruction)
         self._image_prefix_edit.setText(config.conversation_image_prefix)
@@ -1060,6 +1186,117 @@ class ExportDialog(QDialog):
         self._set_config("copy_images", bool(checked))
         self._sync_dependent_controls()
 
+    def _on_augment_toggled(self, checked: bool) -> None:
+        """Keep the pipeline's own switch in step with the export option.
+
+        Two flags gate the same idea: ``ExportConfig.augment_on_export`` says
+        the *export* should replay the pipeline, while
+        ``AugmentationPipeline.enabled`` is the pipeline's master switch - and
+        it is the one :meth:`AugmentationPipeline.output_count` consults.
+        Ticking this box while the pipeline is switched off would therefore
+        promise copies that would never be written, so ticking switches the
+        pipeline on. Unticking deliberately does *not* switch it off: turning
+        this export off must not quietly dismantle a pipeline the user
+        assembled in the editor.
+        """
+        if self._loading:
+            return
+        try:
+            pipeline = self._pipeline
+            if checked and pipeline.active_ops and not pipeline.enabled:
+                pipeline.enabled = True
+                self._project.touch()
+        except Exception as exc:  # noqa: BLE001 - a slot must not raise
+            logger.exception("Could not switch the augmentation pipeline on")
+            self._set_status(
+                f"Could not switch the augmentation pipeline on: {exc}", Severity.ERROR
+            )
+        self._update_augmentation_controls()
+        self._schedule_preview()
+
+    def _on_edit_augmentation(self) -> None:
+        """Open the augmentation editor, then re-read whatever it changed.
+
+        The import is deliberately lazy: the editor is a sibling dialog that
+        pulls in the imaging stack for its live preview, and a missing or
+        broken editor must cost this dialog one disabled button, not the
+        ability to export at all.
+        """
+        try:
+            from app.ui.dialogs.augmentation_dialog import AugmentationDialog
+        except Exception as exc:  # noqa: BLE001 - a slot must not raise
+            logger.exception("The augmentation editor could not be imported")
+            self._set_status(
+                "The augmentation editor is not available in this build.", Severity.ERROR
+            )
+            QMessageBox.warning(
+                self,
+                "Augmentation editor unavailable",
+                "The augmentation editor could not be opened.\n\n"
+                f"{exc}\n\n"
+                "The rest of the export is unaffected; existing augmentation "
+                "settings are still used if 'Generate augmented copies' is on.",
+            )
+            return
+
+        try:
+            dialog = self._new_augmentation_dialog(AugmentationDialog)
+        except Exception as exc:  # noqa: BLE001 - a slot must not raise
+            logger.exception("The augmentation editor could not be constructed")
+            self._set_status(
+                f"Could not open the augmentation editor: {exc}", Severity.ERROR
+            )
+            QMessageBox.warning(
+                self,
+                "Augmentation editor unavailable",
+                f"The augmentation editor could not be opened.\n\n{exc}",
+            )
+            return
+
+        try:
+            dialog.exec()
+        except Exception as exc:  # noqa: BLE001 - a slot must not raise
+            logger.exception("The augmentation editor failed while open")
+            self._set_status(f"The augmentation editor failed: {exc}", Severity.ERROR)
+        finally:
+            dialog.deleteLater()
+
+        # The editor replaces ``project.augmentation`` outright and its master
+        # switch also writes ``augment_on_export`` - so everything here is
+        # re-read from the project rather than assumed unchanged. The checkbox
+        # is refreshed under the loading guard so that adopting the config's
+        # value cannot be mistaken for the user having clicked it.
+        was_loading = self._loading
+        self._loading = True
+        try:
+            self._augment_check.setChecked(bool(self._config.augment_on_export))
+        finally:
+            self._loading = was_loading
+        self._update_augmentation_controls()
+        self._refresh_preview()
+
+    def _new_augmentation_dialog(self, factory: Any) -> QDialog:
+        """Build the editor, tolerating a differently-ordered signature.
+
+        The house signature is ``(service, tokens, parent)``; falling back to
+        binding by parameter name means a sibling dialog that names its
+        arguments differently degrades into a working editor instead of a
+        TypeError raised out of a slot.
+        """
+        try:
+            return factory(self._service, self._tokens, self)
+        except TypeError:
+            logger.debug("Falling back to keyword construction of %r", factory)
+        candidates: dict[str, Any] = {
+            "service": self._service,
+            "dataset_service": self._service,
+            "tokens": self._tokens,
+            "parent": self,
+            "pipeline": self._pipeline,
+        }
+        parameters = inspect.signature(factory).parameters
+        return factory(**{k: v for k, v in candidates.items() if k in parameters})
+
     def _on_instruction_changed(self) -> None:
         self._set_config("conversation_instruction", self._instruction_edit.toPlainText())
         self._schedule_preview()
@@ -1124,6 +1361,158 @@ class ExportDialog(QDialog):
             else f"Choose '{ExportFormat.VLM_CONVERSATION.label}' above to edit these options."
         )
 
+        # The augmentation card reads both the format (for the geometry
+        # notice) and the image mode, so it is refreshed from here as well.
+        self._update_augmentation_controls()
+
+    # ------------------------------------------------------------------
+    # Augmentation
+    # ------------------------------------------------------------------
+
+    @property
+    def _pipeline(self) -> AugmentationPipeline:
+        """The project's pipeline, re-read every time.
+
+        Deliberately not cached: the augmentation editor commits by *replacing*
+        ``project.augmentation``, so a reference taken when this dialog opened
+        would go on describing the pipeline the user just edited away from.
+        """
+        return self._project.augmentation
+
+    def _augmentation_in_effect(self) -> bool:
+        """True when this export would really write augmented copies.
+
+        All three conditions matter: the export flag, a pipeline that would do
+        something, and images to do it to - ``copy_images`` off writes no image
+        files at all, so there is nothing to augment however the pipeline is
+        configured.
+        """
+        try:
+            return (
+                bool(self._config.augment_on_export)
+                and bool(self._config.copy_images)
+                and self._pipeline.is_active
+            )
+        except Exception:  # noqa: BLE001 - a broken pipeline must not break the dialog
+            logger.exception("Could not evaluate the augmentation pipeline")
+            return False
+
+    def _written_image_count(self, image_count: int) -> int:
+        """How many image files the run would write, augmentation included."""
+        if not self._augmentation_in_effect():
+            return image_count
+        try:
+            return int(self._pipeline.output_count(image_count))
+        except Exception:  # noqa: BLE001 - fall back to the honest lower bound
+            logger.exception("Could not compute the augmented image count")
+            return image_count
+
+    def _update_augmentation_controls(self) -> None:
+        """Reflect the pipeline, the image mode and the format in the card.
+
+        Touches only the options column: the preview panel's augmentation row
+        is written by :meth:`_apply_preview`, which is the only place that
+        knows how many images survived the filters.
+        """
+        if not self._ready:
+            # Reached from _sync_dependent_controls, which a radio toggled
+            # during construction can trigger before this card exists.
+            return
+        pipeline = self._pipeline
+        configured = bool(pipeline.active_ops)
+        copying = bool(self._config.copy_images)
+
+        self._augment_check.setEnabled(configured and copying)
+        if not configured:
+            tooltip = (
+                "No augmentation operations are configured yet. Open "
+                "'Edit augmentation…' and enable at least one operation."
+            )
+        elif not copying:
+            tooltip = (
+                "'Annotations only (no image files)' writes no images, so there is "
+                "nothing to augment. Choose 'Images + annotations' above first."
+            )
+        else:
+            original = (
+                "alongside the original" if pipeline.keep_original else "instead of the original"
+            )
+            tooltip = (
+                f"Writes {pipeline.variants_per_image} augmented variant(s) of every "
+                f"image {original}, with every bounding box transformed to match."
+            )
+        self._augment_check.setToolTip(tooltip)
+
+        # ``describe()`` reports "No augmentation" whenever the pipeline would
+        # not run, which on its own hides both the reason and the work already
+        # done - so the reason is spelled out next to it.
+        summary = pipeline.describe()
+        if not configured:
+            summary += " — add operations in the editor to enable this."
+        elif not pipeline.enabled:
+            summary += (
+                f" — {len(pipeline.active_ops)} operation(s) are ready, but the "
+                f"pipeline itself is switched off."
+            )
+        elif not copying:
+            summary += " — not applied while 'Annotations only' is selected."
+        elif not self._config.augment_on_export:
+            summary += " — not applied while 'Generate augmented copies' is off."
+        self._augment_summary.setText(summary)
+        self._augment_summary.setToolTip(summary)
+
+        self._augment_notice.set_message(self._augmentation_notice_text())
+
+    def _augmentation_notice_text(self) -> str:
+        """What the conversation format needs saying about moved boxes.
+
+        A geometric operation rewrites the coordinates, and the conversation
+        format bakes those coordinates into the assistant turn - so the
+        payloads genuinely differ from variant to variant. That is the correct
+        behaviour (boxes must follow pixels), but finding it out by diffing an
+        exported JSONL is a bad way to learn it.
+        """
+        if self._config.format is not ExportFormat.VLM_CONVERSATION:
+            return ""
+        try:
+            if not self._pipeline.has_geometric_ops:
+                return ""
+        except Exception:  # noqa: BLE001 - a broken pipeline must not break the dialog
+            logger.exception("Could not inspect the augmentation pipeline")
+            return ""
+        tail = (
+            "bounding box is transformed to match its augmented image, so each "
+            "variant's assistant turn carries different coordinates from the original "
+            "sample. That is intended - the boxes follow the pixels - but the "
+            "conversation payloads will not be identical across variants."
+        )
+        if self._augmentation_in_effect():
+            return (
+                f"Geometric operations (flip, rotate, scale, translate, crop) will "
+                f"run: every {tail}"
+            )
+        return (
+            f"Geometric operations (flip, rotate, scale, translate, crop) are enabled "
+            f"in the pipeline. Once augmented copies are switched on, every {tail}"
+        )
+
+    def _update_augmentation_row(self, source_images: int, written_images: int) -> None:
+        """Spell out the multiplication in the preview panel."""
+        if written_images == source_images:
+            self._row_augmentation.set_value("—")
+            self._row_augmentation.setToolTip("")
+            self._row_augmentation.setVisible(False)
+            return
+        pipeline = self._pipeline
+        text = (
+            f"{_thousands(source_images)} → {_thousands(written_images)} image(s) · "
+            f"{pipeline.variants_per_image} variant(s) per image"
+            f"{' + the original' if pipeline.keep_original else ' (original not kept)'}"
+        )
+        self._row_augmentation.set_value(text)
+        self._row_augmentation.setToolTip(f"{text}\n{pipeline.describe()}")
+        self._row_augmentation.setVisible(True)
+
     # ------------------------------------------------------------------
     # Preview
     # ------------------------------------------------------------------
@@ -1156,8 +1545,44 @@ class ExportDialog(QDialog):
         self._update_export_button()
 
     def _apply_preview(self, preview: ExportPreview) -> None:
-        self._stat_images.set_value(_thousands(preview.image_count))
-        self._stat_annotations.set_value(_thousands(preview.annotation_count))
+        # Augmentation multiplies what lands on disk. The panel therefore has
+        # to talk about the *written* totals, not the dataset's own counts:
+        # the image figure is the one number a user checks before pressing
+        # Export, and being wrong by a factor of three is not a rounding error.
+        source_images = preview.image_count
+        written_images = self._written_image_count(source_images)
+        augmenting = written_images != source_images
+        growth = (written_images / source_images) if source_images else 1.0
+
+        if augmenting:
+            self._stat_images.set_value(
+                f"{_thousands(source_images)} → {_thousands(written_images)}"
+            )
+            self._stat_images.setToolTip(
+                f"{_thousands(source_images)} source image(s) become "
+                f"{_thousands(written_images)} written image(s) once the augmentation "
+                f"pipeline has run."
+            )
+            if preview.annotation_count:
+                self._stat_annotations.set_value(
+                    f"{_thousands(preview.annotation_count)} → "
+                    f"≈{_thousands(round(preview.annotation_count * growth))}"
+                )
+                self._stat_annotations.setToolTip(
+                    "Approximate: a geometric operation drops any box it pushes out "
+                    "of frame or shrinks below the visibility threshold, so a variant "
+                    "can carry fewer boxes than the image it came from."
+                )
+            else:
+                # "0 → ≈0" is noise; there is nothing to multiply.
+                self._stat_annotations.set_value("0")
+                self._stat_annotations.setToolTip("")
+        else:
+            self._stat_images.set_value(_thousands(source_images))
+            self._stat_images.setToolTip("")
+            self._stat_annotations.set_value(_thousands(preview.annotation_count))
+            self._stat_annotations.setToolTip("")
+        self._update_augmentation_row(source_images, written_images)
         self._stat_errors.set_value(_thousands(preview.validation_errors))
         self._stat_errors.set_tone("error" if preview.validation_errors else "success")
         self._stat_warnings.set_value(_thousands(preview.validation_warnings))
@@ -1166,7 +1591,19 @@ class ExportDialog(QDialog):
         destination = str(preview.destination) if str(preview.destination) not in ("", ".") else "—"
         self._row_destination.set_value(destination)
         self._row_format.set_value(preview.format.label)
-        self._row_size.set_value(human_size(preview.estimated_bytes))
+        if augmenting:
+            grown_bytes = int(round(preview.estimated_bytes * growth))
+            self._row_size.set_value(
+                f"{human_size(preview.estimated_bytes)} → "
+                f"≈{human_size(grown_bytes)} (augmented)"
+            )
+            self._row_size.setToolTip(
+                "The estimate is scaled by the number of copies per image; the "
+                "variants are re-encoded, so the real total will differ somewhat."
+            )
+        else:
+            self._row_size.set_value(human_size(preview.estimated_bytes))
+            self._row_size.setToolTip("")
         self._row_skipped.set_value(
             f"{_thousands(preview.skipped_images)} image(s) excluded by filters"
             if preview.skipped_images
@@ -1198,11 +1635,18 @@ class ExportDialog(QDialog):
         set_property(self._validation_note, "role", role)
         self._validation_note.setVisible(True)
 
-        self._subtitle.setText(
-            f"{_thousands(preview.image_count)} image(s) and "
-            f"{_thousands(preview.annotation_count)} annotation(s) will be written as "
-            f"{preview.format.label}."
-        )
+        if augmenting:
+            self._subtitle.setText(
+                f"{_thousands(source_images)} image(s) become "
+                f"{_thousands(written_images)} with augmentation, written as "
+                f"{preview.format.label}."
+            )
+        else:
+            self._subtitle.setText(
+                f"{_thousands(preview.image_count)} image(s) and "
+                f"{_thousands(preview.annotation_count)} annotation(s) will be written as "
+                f"{preview.format.label}."
+            )
 
     def _image_prefix(self) -> str:
         """The subfolder the chosen format actually copies images into.
@@ -1729,7 +2173,13 @@ class ExportDialog(QDialog):
         )
         self._cancel_run_button.setIcon(icon("cancel", size=16, color=tokens.danger))
         self._export_button.setIcon(icon("export", size=16, color=tokens.accent_text))
-        for widget in (self._conflicts, self._result_errors, self._result_warnings):
+        self._augment_edit_button.setIcon(icon("sliders", size=16))
+        for widget in (
+            self._conflicts,
+            self._result_errors,
+            self._result_warnings,
+            self._augment_notice,
+        ):
             widget.set_tokens(tokens)
         self._example_view.set_tokens(tokens)
 

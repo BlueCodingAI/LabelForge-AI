@@ -192,6 +192,26 @@ class _PlannedImage:
     #: Individual annotation file for IMAGES_AND_JSON, else ``None``.
     annotation_destination: Path | None
 
+    #: 0 for the source image, 1..n for augmented variants.
+    variant_index: int = 0
+
+    #: Annotations for this variant. ``None`` means "use the record's own",
+    #: which is the case for every non-augmented entry. A geometric operation
+    #: moves the boxes, so a variant must carry its own transformed copies --
+    #: writing the record's originals against an augmented image is exactly
+    #: the silent corruption augmentation is supposed to avoid.
+    annotations: list[Any] | None = None
+
+    #: Labels of the operations that fired, for the manifest.
+    augmentation: list[str] = field(default_factory=list)
+
+    #: The augmented pixels, held only until the file is written.
+    rendered: Any = None
+
+    @property
+    def is_augmented(self) -> bool:
+        return self.variant_index > 0
+
 
 @dataclass(slots=True)
 class _ExportPlan:
@@ -613,14 +633,14 @@ class ExportService(QObject):
             self._report_progress(progress_cb, index, total, entry.output_name)
 
             if config.copy_images and entry.destination is not None:
-                if not self._copy_image(entry, errors):
+                if entry.is_augmented:
+                    if not self._write_augmented_image(entry, errors):
+                        continue
+                elif not self._copy_image(entry, errors):
                     continue
                 copied_images += 1
 
-            records = entry.record.to_annotation_records(
-                include_metadata=config.include_provenance,
-                bbox_as_int=config.integer_bbox,
-            )
+            records = self._records_for(entry, config)
 
             if config.format is ExportFormat.IMAGES_AND_JSON:
                 if entry.annotation_destination is not None:
@@ -814,7 +834,132 @@ class ExportService(QObject):
             )
             plan.annotation_count += record.annotation_count
 
+        if self._augmentation_active(project, config):
+            self._expand_with_variants(project, config, plan)
+
         return plan
+
+    # ------------------------------------------------------------------
+    # Augmentation
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _augmentation_active(project: Project, config: ExportConfig) -> bool:
+        """Whether this run should produce augmented copies.
+
+        Requires both the export flag and a pipeline with enabled operations,
+        and only makes sense when image files are actually being written --
+        an "annotations only" export has nothing to augment.
+        """
+        if not getattr(config, "augment_on_export", False):
+            return False
+        if not config.copy_images:
+            return False
+        pipeline = getattr(project, "augmentation", None)
+        return bool(pipeline is not None and pipeline.is_active)
+
+    def _expand_with_variants(
+        self, project: Project, config: ExportConfig, plan: _ExportPlan
+    ) -> None:
+        """Add augmented variants to the plan, alongside the originals.
+
+        Each variant carries the pixels *and* the annotations produced from the
+        same transform, so a geometric operation can never leave the boxes
+        describing the original image. Failures are reported per image and the
+        original still exports.
+        """
+        from app.services.augmentation_service import AugmentationService
+        from app.utils.image_utils import load_image
+
+        pipeline = project.augmentation
+        service = AugmentationService(pipeline)
+        originals = list(plan.planned)
+        expanded: list[_PlannedImage] = []
+        claimed = {entry.output_name for entry in originals}
+
+        for entry in originals:
+            if pipeline.keep_original:
+                expanded.append(entry)
+
+            try:
+                image = load_image(entry.source, mode="RGB")
+            except (OSError, ValueError) as exc:
+                plan.errors.append(
+                    f"Cannot augment {entry.record.file_name}: {exc}"
+                )
+                if not pipeline.keep_original:
+                    expanded.append(entry)
+                continue
+
+            # Seed from the image id so a re-run reproduces the same dataset.
+            seed = pipeline.seed
+            if seed is not None:
+                seed = seed + (abs(hash(entry.record.id)) % 100_000)
+
+            try:
+                variants = service.variants(
+                    image, entry.record.annotations, seed=seed
+                )
+            except Exception as exc:  # noqa: BLE001 - one image must not stop the run
+                logger.warning("augmentation failed for %s: %s", entry.source, exc)
+                plan.errors.append(
+                    f"Augmentation failed for {entry.record.file_name}: {exc}"
+                )
+                if not pipeline.keep_original:
+                    expanded.append(entry)
+                continue
+
+            stem = Path(entry.output_name).stem
+            suffix = Path(entry.output_name).suffix or ".jpg"
+
+            for result in variants:
+                if result.is_original:
+                    continue  # already added above when keep_original is set
+                name = f"{pipeline.variant_name(stem, result.variant_index)}{suffix}"
+                name = self._unique_name(name, claimed)
+                claimed.add(name)
+
+                destination = plan.images_dir / name if entry.destination else None
+                annotation_destination = (
+                    entry.annotation_destination.with_name(f"{Path(name).stem}.json")
+                    if entry.annotation_destination is not None
+                    else None
+                )
+                reference = (
+                    f"{config.images_subfolder}/{name}"
+                    if config.images_subfolder
+                    else name
+                )
+
+                expanded.append(
+                    _PlannedImage(
+                        record=entry.record,
+                        source=entry.source,
+                        destination=destination,
+                        output_name=name,
+                        reference=reference,
+                        annotation_destination=annotation_destination,
+                        variant_index=result.variant_index,
+                        annotations=result.annotations,
+                        augmentation=list(result.applied),
+                        rendered=result.image,
+                    )
+                )
+                plan.annotation_count += len(result.annotations)
+
+        plan.planned = expanded
+
+    @staticmethod
+    def _unique_name(name: str, claimed: set[str]) -> str:
+        """Disambiguate against names already promised to another entry."""
+        if name not in claimed:
+            return name
+        stem, suffix = Path(name).stem, Path(name).suffix
+        for index in range(1, 10_000):
+            candidate = f"{stem}_{index}{suffix}"
+            if candidate not in claimed:
+                return candidate
+        return name
 
     @staticmethod
     def _plan_annotation_path(
@@ -930,6 +1075,56 @@ class ExportService(QObject):
             progress_cb(done, total, message)
         except Exception:  # noqa: BLE001 - the caller's UI must not break the writer
             logger.debug("Export progress callback raised", exc_info=True)
+
+    def _records_for(
+        self, entry: _PlannedImage, config: ExportConfig
+    ) -> list[dict[str, Any]]:
+        """Annotation records for one planned entry.
+
+        An augmented variant carries its own transformed annotations; every
+        other entry uses the record's.
+        """
+        if entry.annotations is not None:
+            return [
+                annotation.to_record(
+                    include_metadata=config.include_provenance,
+                    bbox_as_int=config.integer_bbox,
+                )
+                for annotation in entry.annotations
+            ]
+        return entry.record.to_annotation_records(
+            include_metadata=config.include_provenance,
+            bbox_as_int=config.integer_bbox,
+        )
+
+    def _write_augmented_image(
+        self, entry: _PlannedImage, errors: list[str]
+    ) -> bool:
+        """Render and save one augmented variant.
+
+        The pixels were produced together with ``entry.annotations``, so the
+        two cannot drift apart.
+        """
+        if entry.destination is None or entry.rendered is None:
+            return False
+        try:
+            ensure_dir(entry.destination.parent)
+            image = entry.rendered
+            if entry.destination.suffix.lower() in (".jpg", ".jpeg"):
+                image.convert("RGB").save(
+                    safe_long_path(entry.destination), quality=92, optimize=True
+                )
+            else:
+                image.save(safe_long_path(entry.destination))
+            # Release the pixels as soon as they are on disk: a large export
+            # would otherwise hold every variant in memory at once.
+            entry.rendered = None
+            return True
+        except (OSError, ValueError) as exc:
+            errors.append(
+                f"Cannot write the augmented image {entry.output_name}: {exc}"
+            )
+            return False
 
     @staticmethod
     def _copy_image(entry: _PlannedImage, errors: list[str]) -> bool:

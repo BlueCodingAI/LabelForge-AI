@@ -23,6 +23,7 @@ from app.constants import (
     WorkspaceMode,
 )
 from app.models.annotation import new_id, utc_now
+from app.models.augmentation import AugmentationPipeline, default_pipeline
 from app.models.dataset import Dataset
 from app.models.model_config import (
     AIHistoryEntry,
@@ -88,6 +89,11 @@ class ExportConfig(BaseModel):
 
     #: Write ``dataset_manifest.json`` describing the export run.
     write_manifest: bool = True
+
+    #: Generate augmented copies during export. Off unless the user turns it
+    #: on in the augmentation editor; the pipeline itself lives on the project
+    #: so it survives between exports.
+    augment_on_export: bool = False
 
     #: Refuse to export while validation errors remain.
     block_on_errors: bool = True
@@ -158,6 +164,7 @@ class Project(BaseModel):
     source_folders: list[SourceFolder] = Field(default_factory=list)
     export_config: ExportConfig = Field(default_factory=ExportConfig)
     ui_state: UIState = Field(default_factory=UIState)
+    augmentation: AugmentationPipeline = Field(default_factory=default_pipeline)
 
     model_servers: list[ModelServerConfig] = Field(default_factory=list)
     prompts: PromptLibrary = Field(default_factory=default_prompt_library)

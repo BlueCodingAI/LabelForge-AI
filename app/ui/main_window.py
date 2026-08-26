@@ -250,6 +250,13 @@ class MainWindow(QMainWindow):
         a("validate", "&Validate Dataset", self.run_validation, icon_name="validate")
         a("statistics", "Dataset &Statistics…", self.open_statistics, icon_name="stats")
         a("duplicates", "Find &Duplicates…", self.open_duplicates, icon_name="copy")
+        a(
+            "augmentation",
+            "Image &Augmentation…",
+            self.open_augmentation,
+            icon_name="sliders",
+            tip="Configure augmented copies generated during export",
+        )
         a("clear_dataset", "&Remove All Images…", self.clear_dataset, icon_name="delete")
 
         # Annotation
@@ -317,6 +324,7 @@ class MainWindow(QMainWindow):
         dataset_menu = bar.addMenu("&Dataset")
         for key in ("schema_manager", "validate", "statistics", "duplicates"):
             dataset_menu.addAction(self._actions[key])
+        dataset_menu.addAction(self._actions["augmentation"])
         dataset_menu.addSeparator()
         dataset_menu.addAction(self._actions["clear_dataset"])
 
@@ -364,6 +372,7 @@ class MainWindow(QMainWindow):
         tools_menu.addAction(self._actions["schema_manager"])
         tools_menu.addAction(self._actions["prompt_manager"])
         tools_menu.addAction(self._actions["duplicates"])
+        tools_menu.addAction(self._actions["augmentation"])
         tools_menu.addSeparator()
         tools_menu.addAction(self._actions["open_logs"])
 
@@ -891,6 +900,19 @@ class MainWindow(QMainWindow):
 
     def open_duplicates(self) -> None:
         self.open_statistics()
+
+    def open_augmentation(self) -> None:
+        """Configure the augmentation pipeline used when exporting."""
+        try:
+            from app.ui.dialogs.augmentation_dialog import AugmentationDialog
+
+            dialog = AugmentationDialog(self.dataset_service, self._theme.tokens, self)
+            if dialog.exec():
+                pipeline = self.dataset_service.project.augmentation
+                self.toasts.success(f"Augmentation updated — {pipeline.describe()}")
+        except Exception as exc:  # noqa: BLE001
+            logger.error("augmentation dialog failed", exc_info=exc)
+            QMessageBox.critical(self, "Image Augmentation", f"{exc}")
 
     def open_model_manager(self) -> None:
         model_service = self._get_model_service()

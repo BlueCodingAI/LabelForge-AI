@@ -112,6 +112,7 @@ DEFAULT_SHORTCUTS: Final[dict[str, str]] = {
     # Tools
     "validate": "Ctrl+Shift+V",
     "schema_manager": "Ctrl+Shift+M",
+    "augmentation": "Ctrl+Shift+G",
     "statistics": "Ctrl+Shift+I",
     "toggle_theme": "Ctrl+Shift+T",
 }
