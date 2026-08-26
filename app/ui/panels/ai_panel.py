@@ -73,7 +73,11 @@ from app.services.model_service import (
     ParseMode,
     filter_batch_records,
 )
-from app.ui.dialogs.diff_dialog import ModeBanner, SuggestionDiffDialog
+from app.ui.dialogs.diff_dialog import (
+    ModeBanner,
+    SuggestionDiffDialog,
+    summarise_suggestion,
+)
 from app.ui.theme import DesignTokens
 from app.ui.widgets.common import (
     Badge,
@@ -152,6 +156,8 @@ class AIPanel(QWidget):
         #: Results waiting for a human. Batch runs never open a dialog on their
         #: own -- the user steps through them when they are ready.
         self._queue: list[AnalysisResult] = []
+        #: Results drained without a dialog because nothing would change.
+        self._skipped_reviews = 0
         self._history_by_request: dict[str, AIHistoryEntry] = {}
 
         #: Fed by the main window so "Selected images" / "Filtered" scopes mean
@@ -1371,6 +1377,31 @@ class AIPanel(QWidget):
             )
         return None
 
+    def _report_no_changes(
+        self,
+        result: AnalysisResult,
+        suggestion: ParsedSuggestion,
+        summary: Any,
+        image_name: str,
+    ) -> None:
+        """Explain an agreeing model instead of opening an empty dialog.
+
+        Parser warnings still matter even when nothing changed -- a clamped or
+        rejected bounding box says the model misjudged the image -- so they are
+        surfaced here rather than being lost with the dialog that would have
+        shown them.
+        """
+        warnings = list(getattr(suggestion, "warnings", []) or [])
+        detail = f"{image_name}: {summary.describe()}"
+        if warnings:
+            extra = f" ({len(warnings)} parser note(s): {warnings[0]})"
+            self._show_result(result, detail + extra, tone="warning")
+            self._service.emit_status(detail + extra, Severity.WARNING)
+        else:
+            self._show_result(result, detail)
+            self._service.emit_status(detail)
+        self._skipped_reviews += 1
+
     def _open_review(self, result: AnalysisResult, suggestion: ParsedSuggestion) -> bool:
         """Show the diff dialog. Nothing is written unless the user accepts.
 
@@ -1386,6 +1417,13 @@ class AIPanel(QWidget):
                 Severity.WARNING,
             )
             return False
+        # A dialog whose Apply buttons are both disabled is a dead end: there is
+        # nothing to accept or reject, so it only costs a click to dismiss.
+        summary = summarise_suggestion(record.annotations, suggestion.annotations)
+        if not summary.is_actionable:
+            self._report_no_changes(result, suggestion, summary, record.file_name)
+            return False
+
         current = self._service.current_image
         if current is None or current.id != record.id:
             # Review what you can see: put the canvas on the right image first.
@@ -1428,6 +1466,7 @@ class AIPanel(QWidget):
 
     def _on_review_next(self) -> None:
         try:
+            self._skipped_reviews = 0
             while self._queue:
                 result = self._queue.pop(0)
                 suggestion = self._build_suggestion(result)
@@ -1435,6 +1474,13 @@ class AIPanel(QWidget):
                     continue
                 if self._open_review(result, suggestion):
                     break
+            # Draining a batch where the model agreed on many images would
+            # otherwise report each one separately; say it once.
+            if self._skipped_reviews > 1:
+                self._service.emit_status(
+                    f"Skipped {self._skipped_reviews} suggestion(s) that "
+                    "matched the stored annotations."
+                )
             self._refresh_queue_ui()
         except Exception as exc:  # noqa: BLE001
             logger.exception("Could not open the next queued suggestion")

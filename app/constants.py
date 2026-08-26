@@ -23,8 +23,29 @@ APP_VERSION: Final[str] = "1.0.0"
 #: Settings are stored per (organisation, application), so these are needed to
 #: migrate an existing installation's preferences, shortcuts, recent-project
 #: list and stored API keys instead of silently starting from scratch.
-LEGACY_ORG_NAME: Final[str] = "LabelForge"
-LEGACY_APP_SHORT_NAME: Final[str] = "LabelForge"
+# NOTE: these must keep the *previous* product name. A find-and-replace over
+# the rename is exactly how they get clobbered, which silently turns the
+# migration below into a no-op.
+LEGACY_ORG_NAME: Final[str] = "VLMStudio"
+LEGACY_APP_SHORT_NAME: Final[str] = "VLMStudio"
+
+APP_TAGLINE: Final[str] = "Annotation workbench for vision-language datasets"
+
+# ---------------------------------------------------------------------------
+# Author / support
+# ---------------------------------------------------------------------------
+# Surfaced in the About box. Kept here so there is exactly one place to edit.
+
+DEVELOPER_NAME: Final[str] = "Jarret Porter"
+DEVELOPER_EMAIL: Final[str] = "jarretap0123@gmail.com"
+DEVELOPER_TELEGRAM: Final[str] = "@blueW09"
+DEVELOPER_WHATSAPP: Final[str] = "+15404436640"
+
+#: Human-readable form of the WhatsApp number; links use the raw digits.
+DEVELOPER_WHATSAPP_DISPLAY: Final[str] = "+1 540 443 6640"
+
+COPYRIGHT_YEAR: Final[str] = "2026"
+COPYRIGHT: Final[str] = f"© {COPYRIGHT_YEAR} {DEVELOPER_NAME}. All rights reserved."
 
 #: Bumped whenever the on-disk project format changes incompatibly.
 PROJECT_FORMAT_VERSION: Final[int] = 1

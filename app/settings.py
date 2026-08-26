@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import json
+import tempfile
 from pathlib import Path
 from typing import Any, Final, Iterable, Mapping
 
@@ -38,7 +39,7 @@ from app.constants import (
     ThemeMode,
 )
 from app.utils.logging import get_logger
-from app.utils.paths import normalise_key
+from app.utils.paths import is_within, normalise_key
 
 logger = get_logger(__name__)
 
@@ -287,6 +288,14 @@ def _canonical_sequence(sequence: str) -> str:
     settings UI looks for conflicts.
     """
     return "+".join(part.strip() for part in str(sequence).split("+")).casefold()
+
+
+def _is_transient(path: Path) -> bool:
+    """True when ``path`` lives under the operating system's temp directory."""
+    try:
+        return is_within(path, Path(tempfile.gettempdir()))
+    except (OSError, ValueError):
+        return False
 
 
 class Settings:
@@ -708,7 +717,14 @@ class Settings:
 
     @property
     def restore_last_project(self) -> bool:
-        return self._get_bool(_K_RESTORE_LAST_PROJECT, True)
+        """Whether launching reopens the most recent project.
+
+        Off by default: starting on a clean, empty project is predictable, and
+        it means a project that has since moved or been deleted can never greet
+        the user with an error dialog before they have done anything. Turn it
+        on under Settings -> General.
+        """
+        return self._get_bool(_K_RESTORE_LAST_PROJECT, False)
 
     @restore_last_project.setter
     def restore_last_project(self, value: bool) -> None:
@@ -737,6 +753,8 @@ class Settings:
                 candidate = Path(text)
             except (TypeError, ValueError, OSError):
                 continue
+            if _is_transient(candidate):
+                continue
             key = normalise_key(candidate)
             if key in seen:
                 continue
@@ -752,6 +770,11 @@ class Settings:
         ``MAX_RECENT_PROJECTS``. Returns the new list.
         """
         target = Path(path)
+        if _is_transient(target):
+            # A project written into the OS temp directory is scratch work --
+            # a test run, or an export staging area. Offering it later only
+            # produces a "file not found" once the directory is cleaned up.
+            return self.recent_projects()
         key = normalise_key(target)
         kept: list[Path] = [target]
         for existing in self.recent_projects():

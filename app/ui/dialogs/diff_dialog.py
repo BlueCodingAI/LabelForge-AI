@@ -84,6 +84,8 @@ __all__ = [
     "ObjectDiff",
     "pair_suggestions",
     "build_rows",
+    "SuggestionSummary",
+    "summarise_suggestion",
     "wrap_for_tooltip",
 ]
 
@@ -343,6 +345,73 @@ class DiffRow:
         current = wrap_for_tooltip(self.current_text)
         suggested = wrap_for_tooltip(self.suggested_text)
         return f"{self.label}\n\nCurrent:\n{current}\n\nAI suggestion:\n{suggested}"
+
+
+@dataclass(frozen=True)
+class SuggestionSummary:
+    """What a parsed suggestion would actually do, without building any UI.
+
+    Lets a caller decide whether opening the review dialog is worth the user's
+    click: a model that simply agreed with the stored annotation has nothing
+    for a human to accept or reject.
+    """
+
+    objects: int
+    matched: int
+    new_objects: int
+    changed_rows: int
+
+    @property
+    def is_actionable(self) -> bool:
+        """True when there is at least one thing a human could apply."""
+        return self.new_objects > 0 or self.changed_rows > 0
+
+    def describe(self) -> str:
+        if self.is_actionable:
+            parts = []
+            if self.changed_rows:
+                parts.append(
+                    f"{self.changed_rows} change"
+                    + ("" if self.changed_rows == 1 else "s")
+                )
+            if self.new_objects:
+                parts.append(
+                    f"{self.new_objects} new object"
+                    + ("" if self.new_objects == 1 else "s")
+                )
+            return " and ".join(parts)
+        if self.objects:
+            return "no changes — the model agreed with what is stored"
+        return "nothing to review"
+
+
+def summarise_suggestion(
+    current: Sequence[Annotation],
+    suggested: Sequence[Annotation],
+    *,
+    iou_threshold: float = DEFAULT_IOU_THRESHOLD,
+) -> SuggestionSummary:
+    """Count what a suggestion would change.
+
+    Uses the same pairing and row construction the dialog does, so the answer
+    can never disagree with what the dialog would have shown.
+    """
+    pairs = pair_suggestions(current, suggested, iou_threshold=iou_threshold)
+    matched = 0
+    new_objects = 0
+    changed_rows = 0
+    for suggestion, existing, _iou in pairs:
+        if existing is None:
+            new_objects += 1
+        else:
+            matched += 1
+            changed_rows += len(build_rows(suggestion, existing))
+    return SuggestionSummary(
+        objects=len(pairs),
+        matched=matched,
+        new_objects=new_objects,
+        changed_rows=changed_rows,
+    )
 
 
 @dataclass(slots=True)

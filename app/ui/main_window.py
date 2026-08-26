@@ -60,6 +60,7 @@ from app.services.export_service import ExportService
 from app.services.image_service import ImageService
 from app.services.project_service import ProjectError, ProjectService
 from app.settings import Settings
+from app.ui.branding import app_icon
 from app.ui.icons import icon, set_default_icon_color
 from app.ui.panels.canvas_panel import CanvasPanel
 from app.ui.panels.dataset_browser import DatasetBrowserPanel
@@ -108,6 +109,7 @@ class MainWindow(QMainWindow):
         self._suppress_close_prompt = False
 
         self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(app_icon())
         self.setMinimumSize(1100, 700)
         self.setAcceptDrops(True)
         self.setDockOptions(
@@ -645,7 +647,15 @@ class MainWindow(QMainWindow):
         self.toasts.info("New project created")
         return True
 
-    def open_project(self, path: Path | str | None = None) -> bool:
+    def open_project(
+        self, path: Path | str | None = None, *, report_errors: bool = True
+    ) -> bool:
+        """Open a project. Returns whether one was loaded.
+
+        ``report_errors=False`` is used by the startup restore, where a stale
+        recent entry should be skipped quietly instead of greeting the user
+        with a modal about a file they never asked to open.
+        """
         if path is None:
             start_dir = self._settings.last_project_dir or Path.home()
             selected, _ = QFileDialog.getOpenFileName(
@@ -678,13 +688,16 @@ class MainWindow(QMainWindow):
         try:
             project = self.project_service.load(path)
         except ProjectError as exc:
-            QMessageBox.critical(self, "Cannot open project", str(exc))
+            logger.warning("could not open %s: %s", path, exc)
             self._settings.remove_recent_project(path)
             self._rebuild_recent_menu()
+            if report_errors:
+                QMessageBox.critical(self, "Cannot open project", str(exc))
             return False
         except Exception as exc:  # noqa: BLE001
             logger.error("unexpected error opening %s", path, exc_info=exc)
-            QMessageBox.critical(self, "Cannot open project", f"{exc}")
+            if report_errors:
+                QMessageBox.critical(self, "Cannot open project", f"{exc}")
             return False
 
         self.dataset_service.set_project(project)

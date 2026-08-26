@@ -165,6 +165,12 @@ class CrashDialog(QDialog):
     # ------------------------------------------------------------------
 
     def _build_ui(self) -> None:
+        try:
+            from app.ui.branding import app_icon
+
+            self.setWindowIcon(app_icon())
+        except Exception:  # noqa: BLE001 - a crash dialog must never crash
+            pass
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 16)
         layout.setSpacing(12)

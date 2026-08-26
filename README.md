@@ -703,6 +703,7 @@ VLM_TTool/
 │   ├── ui/
 │   │   ├── main_window.py      assembly, menus, shortcuts, status bar
 │   │   ├── theme.py            design tokens and the global stylesheet
+│   │   ├── branding.py         logo, window icon, taskbar identity
 │   │   ├── icons.py            runtime-drawn vector icons
 │   │   ├── widgets/            canvas, field editors, JSON editor, toasts…
 │   │   ├── panels/             browser, canvas panel, inspector, AI, validation
@@ -759,9 +760,14 @@ bundle.
 pip install pyinstaller
 
 pyinstaller --noconfirm --windowed --name "LabelForge AI" ^
+  --icon resources/logo.ico ^
   --add-data "resources;resources" ^
   main.py
 ```
+
+`--icon` takes the multi-size `resources/logo.ico`; `--add-data` keeps
+`logo.png` available at runtime for the window icon and the About box. Both are
+regenerated from the same source — see `resources/README.md`.
 
 Note that `--windowed` builds have no console: logging falls back to the
 rotating file handler, which continues to work.

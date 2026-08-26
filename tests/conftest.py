@@ -108,6 +108,29 @@ def qapp() -> Iterator[Any]:
     yield application
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolated_settings(tmp_path_factory: Any) -> Iterator[Any]:
+    """Point every test at a throwaway settings file.
+
+    Without this the suite writes into the developer's real QSettings: saving
+    a project pushes its path onto the recent list and stores API keys, so
+    running the tests would leave temp paths in the application's Open Recent
+    menu and pollute a real installation.
+    """
+    from PyQt6.QtCore import QSettings
+
+    from app.settings import Settings
+
+    path = tmp_path_factory.mktemp("settings") / "labelforge-test.ini"
+    backend = QSettings(str(path), QSettings.Format.IniFormat)
+    previous = Settings._instance
+    Settings.set_instance(Settings(backend))
+    try:
+        yield Settings.instance()
+    finally:
+        Settings.set_instance(previous)
+
+
 @pytest.fixture
 def theme(qapp: Any) -> Any:
     from app.ui.theme import ThemeManager

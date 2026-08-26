@@ -26,6 +26,7 @@ from app.constants import (
     PIXMAP_CACHE_KB,
 )
 from app.settings import Settings
+from app.ui.branding import apply_app_identity
 from app.ui.icons import set_default_icon_color
 from app.ui.theme import ThemeManager
 from app.utils.logging import configure_logging, get_logger, log_file_path
@@ -50,6 +51,10 @@ class StudioApplication(QApplication):
         self.setOrganizationName(ORG_NAME)
         self.setOrganizationDomain(ORG_DOMAIN)
         self.setDesktopFileName(APP_NAME)
+
+        # Window icon and taskbar identity, before any window exists: Windows
+        # reads the app-user-model id when the first top-level window appears.
+        apply_app_identity(self)
 
         # Qt disables this by default; annotation work involves a lot of
         # hovering over toolbar buttons whose meaning is not obvious.
@@ -172,18 +177,38 @@ def run(argv: Sequence[str] | None = None) -> int:
 
 
 def _open_startup_project(window: Any, application: StudioApplication, argv: Sequence[str]) -> None:
-    """Open a project passed on the command line, or restore the last one."""
-    candidates = [Path(arg) for arg in argv[1:] if not arg.startswith("-")]
-    for candidate in candidates:
-        if candidate.exists() and candidate.suffix.lower() in PROJECT_EXTENSIONS:
-            window.open_project(candidate)
-            return
+    """Open a project named on the command line, or optionally the last one.
 
+    Anything that fails here is logged and skipped rather than shown: the very
+    first thing a user sees on launch must not be an error about a file they
+    did not ask for. A project named explicitly on the command line is the one
+    exception -- there the user did ask, so a failure is worth reporting.
+    """
+    for arg in argv[1:]:
+        if arg.startswith("-"):
+            continue
+        candidate = Path(arg)
+        if candidate.suffix.lower() not in PROJECT_EXTENSIONS:
+            continue
+        if not candidate.exists():
+            logger.warning("project named on the command line not found: %s", candidate)
+            continue
+        window.open_project(candidate)
+        return
+
+    # Off by default; the app otherwise starts on a clean, empty project.
     if not application.settings.restore_last_project:
         return
-    recents = application.settings.recent_projects()
-    if recents:
+
+    for recent in application.settings.recent_projects():
         try:
-            window.open_project(recents[0])
-        except Exception as exc:  # noqa: BLE001 - a bad recent must not block startup
-            logger.warning("could not restore last project: %s", exc)
+            if not recent.exists():
+                continue
+        except OSError:
+            continue
+        try:
+            window.open_project(recent, report_errors=False)
+        except Exception as exc:  # noqa: BLE001 - never block startup
+            logger.warning("could not restore %s: %s", recent, exc)
+            continue
+        return
